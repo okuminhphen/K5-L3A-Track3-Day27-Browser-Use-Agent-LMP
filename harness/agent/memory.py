@@ -206,16 +206,32 @@ def update_memory(
     ctx: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Chưng cất dữ kiện từ `snapshot` vào Bộ nhớ 3 ngăn (`verified_facts`, `unverified_hypotheses`, `progress_log`)."""
+    if not isinstance(memory, dict):
+        memory = {}
     ensure_memory_structure(memory)
-    text = str(snapshot.get("text") or "")
+    if not isinstance(snapshot, Mapping):
+        return memory
+    if not isinstance(ctx, Mapping):
+        ctx = {}
+    text = snapshot.get("text")
+    text = text if isinstance(text, str) else ""
     low_text = text.casefold()
-    refs = list(snapshot.get("refs") or [])
-    alerts = [str(a) for a in (snapshot.get("alerts") or []) if str(a).strip()]
-    statuses = [str(s) for s in (snapshot.get("statuses") or []) if str(s).strip()]
-    low_statuses = " ".join(statuses).casefold()
-    step = int((ctx or {}).get("step_index") or 0)
+    raw_refs = snapshot.get("refs")
+    refs = [r for r in raw_refs if isinstance(r, Mapping)] if isinstance(raw_refs, (list, tuple)) else []
+    alerts = snapshot.get("alerts")
+    statuses = snapshot.get("statuses")
+    if isinstance(statuses, str):
+        statuses = [statuses]
+    if not isinstance(statuses, (list, tuple)):
+        statuses = []
+    status_text = " ".join(s for s in statuses if isinstance(s, str))
+    low_statuses = status_text.casefold()
+    try:
+        step = int(ctx.get("step_index") or 0)
+    except (TypeError, ValueError, OverflowError):
+        step = 0
     events = _read_page_events(memory, ctx)
-    form_values = (ctx or {}).get("form_values") if isinstance(ctx, Mapping) else {}
+    form_values = ctx.get("form_values")
     form_values = form_values if isinstance(form_values, Mapping) else {}
 
     # 0. Lưu toàn văn cận cảnh trong phòng hiện tại (tránh cắt cụt 520 ký tự ở seen_closeups) & xóa sạch khi đổi phòng
@@ -326,7 +342,7 @@ def update_memory(
     lock_opened_in_dom = has_unlock_signal and not is_explicitly_locked
 
     if lock_opened_in_dom:
-        m_st = _STAMP_RE.search(text) or _STAMP_RE.search(" ".join(statuses))
+        m_st = _STAMP_RE.search(text) or _STAMP_RE.search(status_text)
         stamp_val = m_st.group(1).upper() if m_st else _get_unverified_value(memory, "candidate_stamp")
         if stamp_val:
             _put_verified(
@@ -378,7 +394,7 @@ def update_memory(
     explicit_rebuild = bool(
         events["form_rebuilt"]
         or events["alert_appeared"]
-        or (isinstance(ctx, Mapping) and ctx.get("form_rebuilt"))
+        or ctx.get("form_rebuilt")
     )
     has_form_warning = bool(alerts or has_invalid_ref)
 

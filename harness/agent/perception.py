@@ -14,20 +14,32 @@ def observe_page(page: Any, seq: int) -> Snapshot:
     """Thu thập `Snapshot` DOM/WAI-ARIA sạch từ trình duyệt (tách biệt hoàn toàn khỏi Working Memory)."""
     snap_id = f"s{seq}"
 
-    # Chờ DOM hết mutation, không còn [aria-busy="true"] và không còn fetch đang chờ
-    wait_dom_settled(page, quiet_ms=150, timeout_ms=6000)
-    raw = collect_raw(page, snap_id)
+    # Khi chuyển fragment, cả thao tác chờ và đọc DOM đều có thể mất execution context.
+    for attempt in range(3):
+        try:
+            wait_dom_settled(page, quiet_ms=150, timeout_ms=4000)
+            raw = collect_raw(page, snap_id)
+            if attempt < 2 and (raw.get("busy") or int(raw.get("pending_fetch") or 0) > 0):
+                continue
+            return _build_snapshot(raw, snap_id, aria_tree(page))
+        except Exception:
+            continue
+    return {
+        "snapshot_id": snap_id, "refs": [], "text": "", "ax_tree": "",
+        "alerts": [], "statuses": [], "url": "",
+    }
 
-    for _ in range(3):
-        if not raw.get("busy") and int(raw.get("pending_fetch") or 0) <= 0:
-            break
-        wait_dom_settled(page, quiet_ms=150, timeout_ms=4000)
-        raw = collect_raw(page, snap_id)
 
+def _build_snapshot(raw: dict[str, Any], snap_id: str, ax_tree: str) -> Snapshot:
     refs: list[RefItem] = []
     for it in raw.get("items") or []:
-        opacity = float(it.get("opacity", 1.0))
-        if opacity < INVISIBLE_OPACITY:
+        if not isinstance(it, dict) or not it.get("ref") or isinstance(it.get("opacity"), bool):
+            continue
+        try:
+            opacity = float(it.get("opacity", 1.0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not INVISIBLE_OPACITY <= opacity <= 1.0:
             continue
         role = str(it.get("role") or "")
         name = str(it.get("accessible_name") or "")
@@ -58,7 +70,7 @@ def observe_page(page: Any, seq: int) -> Snapshot:
         "snapshot_id": snap_id,
         "refs": refs,
         "text": str(raw.get("text") or "")[:MAX_SNAPSHOT_CHARS],
-        "ax_tree": aria_tree(page),
+        "ax_tree": ax_tree,
         "alerts": list(raw.get("alerts") or []),
         "statuses": list(raw.get("statuses") or []),
         "url": str(raw.get("url") or ""),

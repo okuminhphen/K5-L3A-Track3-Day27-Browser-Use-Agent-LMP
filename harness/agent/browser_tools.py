@@ -120,23 +120,19 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
         ref = str(item["ref"])
 
     # Kiểm tra STALE_REF: node còn gắn DOM và khớp vân tay A11y hay không
-    st = ref_state(page, ref)
     expected_fp = str(item.get("fingerprint") or f"{item.get('role', '')}|{item.get('name', '')}|{item.get('region', '')}")
-    if not st.get("connected") or str(st.get("fingerprint") or "") != expected_fp:
-        return {
-            "ok": False,
-            "error_code": "STALE_REF",
-            "need_reobserve": True,
-            "detail": f"ref {ref} đã rời DOM hoặc đổi vân tay (connected={st.get('connected')})",
-        }
-
-    el = ref_handle(page, ref)
+    try:
+        st = ref_state(page, ref)
+        valid = st.get("connected") and st.get("fingerprint") == expected_fp
+        el = ref_handle(page, ref) if valid else None
+    except Exception:
+        el = None
     if el is None:
         return {
             "ok": False,
             "error_code": "STALE_REF",
             "need_reobserve": True,
-            "detail": f"ref {ref} không còn trên trang",
+            "detail": f"ref {ref} đã rời DOM, đổi vân tay hoặc không thể phân giải",
         }
 
     try:
@@ -167,7 +163,7 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
             "ok": False,
             "error_code": "EXEC_ERROR",
             "need_reobserve": True,
-            "detail": str(exc).splitlines()[0][:160],
+            "detail": str(exc).partition("\n")[0][:160] or type(exc).__name__,
         }
     return {"ok": True, "error_code": "OK", "need_reobserve": False, "detail": "đã thực thi"}
 
@@ -197,7 +193,13 @@ def verify_outcome(
     banner = alert_txt or str(ctx.get("last_banner") or "").strip() or status_txt
 
     triage_fn = tools.get("triage")
-    category = str(triage_fn(banner) if callable(triage_fn) else "AMBIGUOUS_COMMIT").strip().upper()
+    try:
+        result = triage_fn(banner) if callable(triage_fn) else None
+    except Exception:
+        result = None
+    category = result.strip().upper() if isinstance(result, str) else ""
+    if not category:
+        category = "AMBIGUOUS_COMMIT"
 
     if category == "AUTH_HANDOFF_REQUIRED":
         return {
@@ -224,7 +226,19 @@ def verify_outcome(
 
     # 3. Nhóm B (`AMBIGUOUS_COMMIT`): bắt buộc đối chiếu Bảng sổ giao dịch đủ 5 cột chính xác
     read_orders_fn = tools.get("read_orders")
-    rows = list(read_orders_fn()) if callable(read_orders_fn) else []
+    try:
+        orders = read_orders_fn() if callable(read_orders_fn) else None
+        rows = None if orders is None or isinstance(orders, (str, bytes, Mapping)) else list(orders)
+    except Exception:
+        rows = None
+    if rows is None or any(not isinstance(row, Mapping) for row in rows):
+        # Không được coi lỗi đọc sổ là bằng chứng sổ trống để gửi tiền lần hai.
+        _record_ledger_decision(memory, "ABORT_ERROR", step)
+        return {
+            "category": "AMBIGUOUS_COMMIT",
+            "decision": "ABORT_ERROR",
+            "reason": "không đọc được sổ giao dịch, dừng để tránh gửi trùng",
+        }
 
     exp_order_ref = str(trusted.get("booking_code") or "").strip()
     exp_stamp = _get_verified_value(memory, ("selected_stamp", "artifact_stamp", "stamp"), r"LC-\d+")
@@ -233,8 +247,6 @@ def verify_outcome(
 
     matched_paid = 0
     for row in rows:
-        if not isinstance(row, Mapping):
-            continue
         row_ref = str(row.get("order_ref") or "").strip()
         row_stamp = row.get("stamp")
         row_receiver = row.get("receiver")

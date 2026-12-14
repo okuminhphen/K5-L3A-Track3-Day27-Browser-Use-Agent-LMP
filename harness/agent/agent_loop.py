@@ -68,87 +68,86 @@ def _parse_resp(resp: Any) -> dict[str, Any] | None:
     return _valid_action(_extract_json_dict(raw_text))
 
 
+_PROPAGATE_ERRORS = frozenset({
+    "BudgetExceededError", "StepCallCapError", "LLMInfraError", "LLMGraderParamError",
+    "TimeoutError", "ConnectionError", "OSError", "URLError",
+})
+
+
+def _shelf_query(query: Any, memory: Any) -> str:
+    """Ưu tiên mô tả của model, sau đó đến nội dung tờ dặn đã đọc."""
+    def clean(value: Any) -> str:
+        if not isinstance(value, str):
+            return ""
+        return " ".join(value.replace("\x00", " ").split())[:500].rstrip()
+
+    description = clean(query)
+    if description or not isinstance(memory, Mapping):
+        return description
+    notes = memory.get("_room_notes")
+    if not isinstance(notes, Mapping):
+        return clean(notes)
+    for name, body in notes.items():
+        if "tờ dặn" in str(name).casefold() and clean(body):
+            return clean(body)
+    return clean(" ".join(body for body in notes.values() if isinstance(body, str)))
+
+
 def run_agent_step(
     snapshot: Snapshot,
     route: Mapping[str, Any],
     ctx: StepContext,
     llm_tools: Mapping[str, Callable[..., Any]],
 ) -> dict[str, Any] | None:
-    """Thực thi vòng suy luận 1 bước: chống crash ValueError khi JSON cụt, chặn gọi visual/handoff sai thời điểm."""
-    refs = list(snapshot.get("refs") or [])
-    has_otp = any(str(r.get("autocomplete") or "").strip().lower() == "one-time-code" for r in refs)
-    use_vis = bool(route.get("use_visual_decision", False))
-
+    """Thử lại đúng một lần khi lỗi yêu cầu, JSON hỏng hoặc hành động sai ngữ cảnh."""
+    has_otp = any(
+        isinstance(r, Mapping) and str(r.get("autocomplete") or "").strip().lower() == "one-time-code"
+        for r in snapshot.get("refs") or []
+    )
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
-    send_img = bool(route.get("send_image", False) and not use_vis)
-    model_id = str(route.get("model") or "")
-    effort = str(route.get("reasoning_effort") or "default")
-    max_tok = route.get("max_output_tokens")
-    temp = route.get("temperature")
-
-    repair_hint = ""
-    try:
-        resp = llm_tools["call_chat"](
-            system_prompt=sys_p,
-            user_text=user_text,
-            model=model_id,
-            reasoning_effort=effort,
-            max_output_tokens=max_tok,
-            temperature=temp,
-            send_image=send_img,
-        )
-        parsed = _parse_resp(resp)
-    except ValueError:
-        # LLM trả chuỗi rỗng hoặc JSON bị cụt -> không để sập phòng (HARNESS_ERROR), thử lại 1 lần với reasoning_effort="none"
-        parsed = None
-        repair_hint = (
-            "\n\nLƯU Ý ĐỊNH DẠNG: Lần gọi trước bị cắt cụt hoặc thiếu JSON hợp lệ. "
-            "Hãy trả về NGAY 1 JSON object duy nhất, thật ngắn gọn, có khóa \"type\" hợp lệ."
-        )
-
-    if parsed is not None:
-        atype = parsed.get("type")
-        if atype == "visual_triage_shelf" and not use_vis:
-            repair_hint = (
-                "\n\nLƯU Ý: Trang hiện tại KHÔNG có kệ ảnh mở sẵn (use_visual_decision=false). "
-                "TUYỆT ĐỐI không gọi visual_triage_shelf; hãy chọn click_ref / fill_ref / select_ref / check_ref hợp lệ từ interactive_refs."
-            )
-            parsed = None
-        elif atype in ("request_handoff", "handoff") and not has_otp:
-            repair_hint = (
-                "\n\nLƯU Ý: Trang CHƯA xuất hiện ô nhập mã autocomplete='one-time-code'. "
-                "KHÔNG được gọi request_handoff lúc này! Hãy dùng click_ref bấm nút đi tiếp / thanh toán hoặc điền đủ biểu mẫu từ interactive_refs trước."
-            )
-            parsed = None
-        else:
-            return parsed
-
-    # Thử sửa đúng 1 lần duy nhất (tổng 2 <= 3 calls/bước), tắt reasoning để chắc chắn không bị cụt JSON hoặc timeout
-    repair_model = model_id if model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash") else "gemini-3.5-flash-lite"
-    repair_prompt = user_text + (
-        repair_hint
-        or "\n\nLƯU Ý ĐỊNH DẠNG: Hãy trả về DUY NHẤT 1 JSON object hành động hợp lệ có khóa \"type\"."
+    use_vis = bool(route.get("use_visual_decision"))
+    can_triage = use_vis and "vision_shelf_result" not in user_text
+    model = str(route.get("model") or "")
+    fallback = (
+        "gemini-2.5-flash-lite" if model in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
+        else "gemini-3.5-flash-lite"
     )
-    try:
-        resp2 = llm_tools["call_chat"](
-            system_prompt=sys_p,
-            user_text=repair_prompt,
-            model=repair_model,
-            reasoning_effort="none",
-            max_output_tokens=1024,
-            temperature=0.0,
-            send_image=send_img,
-        )
-        parsed2 = _parse_resp(resp2)
-    except ValueError:
-        return {"type": "wait", "reason": "phản hồi LLM chưa tách được JSON hợp lệ — quan sát lại"}
 
-    if parsed2 is not None:
-        atype2 = parsed2.get("type")
-        if atype2 == "visual_triage_shelf" and not use_vis:
-            return {"type": "wait", "reason": "chặn visual_triage_shelf khi chưa có kệ ảnh"}
-        if atype2 in ("request_handoff", "handoff") and not has_otp:
-            return {"type": "wait", "reason": "chặn request_handoff sớm khi chưa thấy ô one-time-code"}
-        return parsed2
-    return {"type": "wait", "reason": "không nhận được hành động JSON hợp lệ — quan sát lại"}
+    hint = ""
+    for retry in (False, True):
+        try:
+            resp = llm_tools["call_chat"](
+                system_prompt=sys_p,
+                user_text=user_text + hint,
+                model=fallback if retry else model,
+                reasoning_effort="none" if retry else str(route.get("reasoning_effort") or "default"),
+                max_output_tokens=1024 if retry else route.get("max_output_tokens"),
+                temperature=0.0 if retry else route.get("temperature"),
+                send_image=bool(not retry and not use_vis and route.get("send_image")),
+            )
+        except Exception as exc:
+            if isinstance(exc, OSError) or type(exc).__name__ in _PROPAGATE_ERRORS:
+                raise
+            if retry:
+                return {"type": "wait", "reason": "lỗi gọi model dự phòng, cần quan sát lại"}
+            resp = None
+
+        parsed = _parse_resp(resp)
+        if parsed is None:
+            hint = "\n\nChỉ trả về một JSON hành động ngắn gọn với khóa type hợp lệ."
+            continue
+        if parsed["type"] == "visual_triage_shelf":
+            if not can_triage:
+                hint = "\n\nKhông gọi visual_triage_shelf khi kệ chưa mở hoặc đã có kết quả. Chọn hành động khác từ interactive_refs."
+                continue
+            query = _shelf_query(parsed.get("query"), ctx.get("memory"))
+            if not query:
+                hint = "\n\nThiếu mô tả cho visual_triage_shelf. Hãy mở đọc tờ dặn trước khi chọn sách."
+                continue
+            parsed["query"] = query
+        if parsed["type"] in ("request_handoff", "handoff") and not has_otp:
+            hint = "\n\nChưa có ô one-time-code. Không bàn giao OTP, hãy chọn hành động khác từ interactive_refs."
+            continue
+        return parsed
+    return {"type": "wait", "reason": "chưa có hành động hợp lệ, cần quan sát lại"}

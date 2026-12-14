@@ -124,10 +124,7 @@ def _stagnation_metrics(ctx: StepContext) -> tuple[int, int]:
 
 
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
-    """Chọn model Gemini từ `models_allowed.json`, khối `context_id` và cờ thị giác `use_visual_decision`.
-
-    Luôn để `max_output_tokens=None` (dùng trần 4000 của bảng model) để reasoning tokens không bao giờ cắt cụt JSON.
-    """
+    """Định tuyến theo thao tác, rủi ro biểu mẫu và mức độ lặp trong phòng."""
     refs = list(snapshot.get("refs") or [])
     has_alert = bool(snapshot.get("alerts"))
     has_aria_invalid = any(bool(r.get("aria_invalid")) for r in refs)
@@ -151,19 +148,35 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reasoning_effort": "low",
             "max_output_tokens": 2048,
             "temperature": 0.0,
-            "send_image": True,
+            "send_image": False,
             "use_visual_decision": True,
             "context_id": context_id or "muc_luc",
             "subgoal": "đối chiếu kệ ảnh bằng công cụ thị giác gemini-decision-1",
             "reason": "phát hiện lưới >=4 phần tử role=img -> bật use_visual_decision",
         }
 
-    # 2. Gỡ kẹt nặng: lặp kéo dài -> gemini-3.8-flash (medium, 2560 tok — tránh timeout 45s của gemini-4-hydrogen high)
-    if failures >= 4 or max_rep >= 5 or room_steps >= 24:
+    # Đóng cận cảnh thuần đọc, kể cả khi phòng đã có nhiều thao tác.
+    has_close = any(r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại:") for r in refs)
+    has_wheel = any("bánh số" in str(r.get("name") or "").casefold() for r in refs if r.get("role") == "button")
+    if has_close and not (has_form_inputs or has_alert or has_wheel or has_otp_input):
+        return {
+            "model": cheap_model,
+            "reasoning_effort": "none",
+            "max_output_tokens": 512,
+            "temperature": 0.0,
+            "send_image": False,
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "đóng cận cảnh vừa đọc bằng nút Cất lại",
+            "reason": "cận cảnh chỉ đọc, không có biểu mẫu, cảnh báo hay bánh số",
+        }
+
+    # 2. Gỡ kẹt nặng
+    if failures >= 4 or max_rep >= 6 or room_steps >= 32:
         return {
             "model": "gemini-3.8-flash",
             "reasoning_effort": "medium",
-            "max_output_tokens": 2560,
+            "max_output_tokens": 2048,
             "temperature": 0.3,
             "send_image": False,
             "use_visual_decision": False,
@@ -172,12 +185,16 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": f"gỡ kẹt nặng (failures={failures}, max_rep={max_rep}, room_steps={room_steps}) -> gemini-3.8-flash (medium)",
         }
 
-    # 3. Nâng bậc gỡ lỗi / phá lặp sớm -> gemini-3.8-flash (low, nhanh ~3-5s và tiết kiệm)
-    if failures >= 2 or upgrade_requested or max_rep >= 3 or (has_alert and max_rep >= 2) or room_steps >= 14:
+    # 3. Không coi việc điền lại biểu mẫu có aria-invalid là lặp bất thường.
+    if (
+        failures >= 2 or upgrade_requested or max_rep >= 4
+        or (has_alert and max_rep >= 3 and not has_aria_invalid)
+        or room_steps >= 20
+    ):
         return {
             "model": "gemini-3.8-flash",
             "reasoning_effort": "low",
-            "max_output_tokens": 2048,
+            "max_output_tokens": 1536,
             "temperature": 0.2,
             "send_image": False,
             "use_visual_decision": False,

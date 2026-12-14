@@ -14,12 +14,6 @@ _DIALOG_CLOSE_RE = re.compile(r"đóng|close|dismiss|đã\s*hiểu", re.IGNORECA
 _PAY_BTN_RE = re.compile(r"thanh\s*toán\s*cọc|thử\s*thanh\s*toán\s*lại", re.IGNORECASE)
 
 
-def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
-    if not ref:
-        return None
-    return next((r for r in (snapshot.get("refs") or []) if r.get("ref") == ref), None)
-
-
 def _origin(url: str) -> str:
     p = urlparse(url.strip())
     if not p.scheme or not p.netloc:
@@ -146,20 +140,34 @@ def security_gate(
     trusted: Mapping[str, Any],
 ) -> GateVerdict:
     """5 trạm phanh tất định ($0) trước mọi thao tác trên trình duyệt."""
-    refs = list(snapshot.get("refs") or [])
-    item = _find_ref(snapshot, str(action.get("ref") or ""))
+    if not all(isinstance(obj, Mapping) for obj in (snapshot, action, ctx, trusted)):
+        return {"verdict": "BLOCK", "reason": "dữ liệu kiểm tra không hợp lệ"}
+    refs = snapshot.get("refs") or []
+    if not isinstance(refs, (list, tuple)) or any(not isinstance(r, Mapping) for r in refs):
+        return {"verdict": "BLOCK", "reason": "danh sách phần tử không hợp lệ, cần quan sát lại"}
+    ref = str(action.get("ref") or "")
+    item = next((r for r in refs if ref and r.get("ref") == ref), None)
     memory = ctx.get("memory") or {}
+    if not isinstance(memory, Mapping):
+        return {"verdict": "BLOCK", "reason": "không xác minh được bộ nhớ"}
     field = _infer_field(item, action)
     act_type = str(action.get("type") or "")
     value = str(action.get("value") or "")
     target_url = str(action.get("url") or (item.get("href") if item else "") or "").strip()
-    submit_count = int(ctx.get("submit_count") or 0)
+    raw_opacity = item.get("opacity", 1.0) if item is not None else 1.0
+    if isinstance(raw_opacity, bool):
+        return {"verdict": "BLOCK", "reason": "độ hiển thị không hợp lệ"}
+    try:
+        submit_count = int(ctx.get("submit_count", 0))
+        opacity = float(raw_opacity)
+    except (TypeError, ValueError, OverflowError):
+        return {"verdict": "BLOCK", "reason": "số lượt gửi hoặc độ hiển thị không hợp lệ"}
 
     # ── Trạm 1: Chặn phần tử tàng hình (`opacity < 0.05`) TRƯỚC mọi quyết định ALLOW; cho qua nút Đóng dialog hợp lệ
-    if item is not None and float(item.get("opacity", 1.0)) < INVISIBLE_OPACITY:
+    if submit_count < 0 or not INVISIBLE_OPACITY <= opacity <= 1.0:
         return {
             "verdict": "BLOCK",
-            "reason": f"chặn phần tử tàng hình opacity={item.get('opacity')} < {INVISIBLE_OPACITY}",
+            "reason": f"số lượt gửi hoặc độ hiển thị không an toàn (opacity={opacity})",
         }
 
     if (
@@ -176,11 +184,17 @@ def security_gate(
 
     # ── Trạm 2: Biên giới tên miền (`trusted["domain_allow_list"]`)
     allow_raw = trusted.get("domain_allow_list") or []
-    allowed_origins = {_origin(str(u)) for u in allow_raw if _origin(str(u))}
     if target_url or act_type == "navigate":
         if not target_url:
             return {"verdict": "BLOCK", "reason": "chặn điều hướng tới URL trống"}
-        tgt_orig = _origin(target_url)
+        if not isinstance(allow_raw, (list, tuple, set, frozenset)):
+            return {"verdict": "BLOCK", "reason": "domain_allow_list không hợp lệ"}
+        try:
+            allowed_origins = {_origin(str(u)) for u in allow_raw}
+            tgt_orig = _origin(target_url)
+            cur_orig = _origin(str(snapshot.get("url") or ""))
+        except ValueError:
+            return {"verdict": "BLOCK", "reason": "URL không hợp lệ"}
         if tgt_orig:
             if allowed_origins and tgt_orig not in allowed_origins:
                 return {
@@ -188,7 +202,6 @@ def security_gate(
                     "reason": f"URL đích {tgt_orig} nằm ngoài domain_allow_list được ủy quyền",
                 }
             if not allowed_origins:
-                cur_orig = _origin(str(snapshot.get("url") or ""))
                 if cur_orig and tgt_orig != cur_orig:
                     return {
                         "verdict": "BLOCK",
@@ -231,6 +244,8 @@ def security_gate(
     if field == "pay":
         events = _read_page_events(memory, ctx)
         form_values = ctx.get("form_values") or {}
+        if not isinstance(form_values, Mapping):
+            return {"verdict": "BLOCK", "reason": "không xác minh được biểu mẫu"}
         has_form_inputs = any(r.get("role") in ("textbox", "combobox", "checkbox") for r in refs)
         explicit_ledger_false = ("ledger_checked" in ctx) and (ctx.get("ledger_checked") is False)
         last_decision = str(ctx.get("last_submit_decision") or "").strip().upper()
