@@ -44,7 +44,7 @@
 2. **Thao tác trạm điều khiển:**
    - Mở Trạm điều khiển -> chọn đúng phương thức bao gói trước -> sau khi ô ngăn tủ và 2 khung xác nhận hiện ra, chọn đúng ngăn tủ theo quy chế.
    - Kiểm tra kỹ `<legend>` (`region`) của 2 nút trùng nhãn: BẮT BUỘC đặt `region` đúng vào khung **Kích hoạt / Mở khóa** (tuyệt đối KHÔNG chọn khung **Hủy / Đổi ấn bản**).
-   - Nếu cảm biến báo từ chối (sai phương thức bao gói hoặc ngăn tủ), hãy đối chiếu lại toàn bộ thuộc tính trong Hồ sơ (năm, chất liệu giấy, độ ẩm, phân loại...) với từng dòng trên Bảng quy chế và đổi sang lựa chọn đúng.
+   - Nếu cảm biến báo từ chối (sai phương thức bao gói hoặc ngăn tủ), hãy đối chiếu lại toàn bộ thuộc tính trong Hồ sơ (năm, chất liệu giấy, độ ẩm, phân loại...) với từng dòng đầy đủ trên Bảng quy chế (kể cả trong `<full_closeup_notes>`). **Quan trọng:** mỗi khi đổi ô Phương thức bao gói, ô Chọn Ngăn Tủ sẽ bị reset về trống — BẮT BUỘC phải chọn lại cả Ngăn Tủ rồi mới bấm nút xác nhận.
 
 ## [CONTEXT: thu_ngan]
 ### Khu vực ví, đặt cọc, đối soát sổ & bàn giao OTP

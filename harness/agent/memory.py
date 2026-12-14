@@ -218,6 +218,28 @@ def update_memory(
     form_values = (ctx or {}).get("form_values") if isinstance(ctx, Mapping) else {}
     form_values = form_values if isinstance(form_values, Mapping) else {}
 
+    # 0. Lưu toàn văn cận cảnh trong phòng hiện tại (tránh cắt cụt 520 ký tự ở seen_closeups) & xóa sạch khi đổi phòng
+    if events["room_changed"] or not isinstance(memory.get("_room_notes"), dict):
+        memory["_room_notes"] = {}
+    close_ref = next(
+        (r for r in refs if r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại:")),
+        None,
+    )
+    if close_ref is not None and text.strip():
+        cu_name = str(close_ref.get("name") or "")[len("Cất lại:"):].strip()
+        if cu_name:
+            body = text.strip()
+            for marker in ("✕ Cất lại", "Cất lại"):
+                pos = body.find(marker)
+                if pos >= 0:
+                    after = body[pos + len(marker) :].strip()
+                    if after:
+                        body = after
+                    break
+            body = re.sub(r"\n{3,}", "\n\n", body).strip()[:2400]
+            if body:
+                memory["_room_notes"][cu_name] = body
+
     # Bảo toàn mã tem nạp sẵn khi chạy lẻ từ giữa phiên (resume_memory)
     pre_stamp = str(memory.get("selected_stamp") or "").strip()
     if pre_stamp and not _has_active_verified(memory, "selected_stamp"):

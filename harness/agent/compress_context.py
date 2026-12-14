@@ -92,6 +92,32 @@ def _compact_interactive_refs(prompt: str) -> str:
     return prompt[:idx] + replacement + prompt[end_tag:]
 
 
+def _full_closeup_notes_block(ctx: StepContext, snapshot: Snapshot) -> str:
+    """Bổ sung toàn văn các cận cảnh dài (> 420 ký tự) đã mở trong phòng hiện tại để tránh bị cắt cụt 520 ký tự ở seen_closeups."""
+    mem = ctx.get("memory")
+    if not isinstance(mem, Mapping):
+        return ""
+    notes = mem.get("_room_notes")
+    if not isinstance(notes, Mapping) or not notes:
+        return ""
+    refs = snapshot.get("refs") or []
+    open_name = ""
+    for r in refs:
+        if r.get("role") == "button" and str(r.get("name") or "").startswith("Cất lại:"):
+            open_name = str(r.get("name") or "")[len("Cất lại:"):].strip()
+            break
+    chunks: list[str] = []
+    for k, v in notes.items():
+        val = str(v or "").strip()
+        if not val or k == open_name:
+            continue
+        if len(val) > 360:
+            chunks.append(f"- [{k}]:\n{val}")
+    if not chunks:
+        return ""
+    return "\n\n<full_closeup_notes>\n" + "\n".join(chunks) + "\n</full_closeup_notes>"
+
+
 def _stagnation_note(ctx: StepContext, snapshot: Snapshot) -> str:
     mem = ctx.get("memory")
     if not isinstance(mem, Mapping):
@@ -116,13 +142,104 @@ def _stagnation_note(ctx: StepContext, snapshot: Snapshot) -> str:
         return ""
     top_fp, top_cnt = Counter(window).most_common(1)[0]
     has_alert = bool(snapshot.get("alerts"))
+    has_select = any(r.get("role") == "combobox" for r in (snapshot.get("refs") or []))
+    notes: list[str] = []
     if top_cnt >= 3 or (has_alert and top_cnt >= 2):
-        return (
-            f"\n\n⚠ CẢNH BÁO LẶP: Thao tác «{top_fp}» đã lặp {top_cnt} lần mà phòng chưa mở. "
-            "DỪNG chuỗi lặp cũ — hãy kiểm tra lại toàn bộ thông số đã đọc, cảnh báo <alerts>, "
-            "hoặc mở đồ vật CHƯA từng xem / đổi sang phương án khác đúng với quy chế phòng này!"
+        notes.append(
+            f"⚠ CẢNH BÁO LẶP: Thao tác «{top_fp}» đã lặp {top_cnt} lần mà phòng chưa mở. "
+            "DỪNG chuỗi lặp cũ — hãy kiểm tra lại toàn bộ thông số đã đọc (kể cả <full_closeup_notes>), "
+            "cảnh báo <alerts>, hoặc mở đồ vật CHƯA từng xem / đổi sang phương án khác đúng với quy chế phòng này!"
         )
-    return ""
+    if has_alert and has_select:
+        notes.append(
+            "⚠ LƯU Ý BIỂU MẪU CHỌN: Nếu bạn đổi ô chọn đầu tiên (phương thức bao gói), ô chọn thứ hai (ngăn tủ) "
+            "sẽ bị đặt lại về trống trên trang — BẮT BUỘC phải chọn lại cả ô Ngăn Tủ trước khi bấm Xác nhận!"
+        )
+    return ("\n\n" + "\n".join(notes)) if notes else ""
+
+
+_COMMIT_INPUT_RE = re.compile(
+    r"^✓\s*ĐÃ CHẠY:\s*(select_ref|fill_ref|check_ref)\s+«([^»]+)»(?:\s+\[vùng:\s*[^\]]*\])?(?:\s*=\s*(.+))?$"
+)
+
+
+_FILLED_LINE_RE = re.compile(r"Các trường đã điền trên biểu mẫu hiện tại:\s*(\{[^\n]*\})")
+
+
+def _sync_filled_form_summary(prompt: str, snapshot: Snapshot, ctx: StepContext) -> str:
+    """Khi đề đổi tên nhãn ô chọn/nhập khiến `active_form_filled` của runtime bị thiếu hoặc rỗng `{}`,
+    khôi phục trạng thái thực tế của các trường đang hiển thị từ lịch sử `✓ ĐÃ CHẠY:` trong phòng.
+    """
+    m_line = _FILLED_LINE_RE.search(prompt)
+    if not m_line:
+        return prompt
+    try:
+        existing = json.loads(m_line.group(1))
+        if not isinstance(existing, dict):
+            existing = {}
+    except Exception:  # noqa: BLE001
+        existing = {}
+    refs = list(snapshot.get("refs") or [])
+    visible_controls = {
+        str(r.get("name") or "").strip(): str(r.get("role") or "")
+        for r in refs
+        if r.get("role") in ("combobox", "textbox", "checkbox") and str(r.get("name") or "").strip()
+    }
+    if not visible_controls:
+        return prompt
+    combobox_order = [
+        str(r.get("name") or "").strip()
+        for r in refs
+        if r.get("role") == "combobox" and str(r.get("name") or "").strip()
+    ]
+    events = ctx.get("page_events") if isinstance(ctx, Mapping) else None
+    if isinstance(events, Mapping) and events.get("form_rebuilt"):
+        return prompt
+
+    m_hist = re.search(
+        r"Lịch sử hành động gần nhất trong phòng:\n(.*?)\n</room_context>",
+        prompt,
+        re.DOTALL,
+    )
+    if not m_hist:
+        return prompt
+
+    filled: dict[str, str] = {}
+    first_combo = combobox_order[0] if len(combobox_order) >= 2 else ""
+    for raw_line in m_hist.group(1).splitlines():
+        line = raw_line.strip()
+        if "KẾT LUẬN SAU SUBMIT" in line:
+            filled.clear()
+            continue
+        m_act = _COMMIT_INPUT_RE.match(line)
+        if not m_act:
+            continue
+        act_type, ctrl_name, raw_val = m_act.group(1), m_act.group(2).strip(), (m_act.group(3) or "").strip()
+        if ctrl_name not in visible_controls:
+            continue
+        if act_type == "check_ref":
+            val = "checked"
+        else:
+            if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"'):
+                val = raw_val[1:-1]
+            else:
+                val = raw_val
+        if first_combo and ctrl_name == first_combo and filled.get(first_combo) != val:
+            # Đổi combobox đầu (vd. phương thức bao gói) sẽ dựng lại cụm và đặt combobox phụ về trống
+            for other in combobox_order[1:]:
+                filled.pop(other, None)
+        filled[ctrl_name] = val
+
+    if not filled:
+        return prompt
+    merged = dict(existing)
+    existing_vals = {str(v) for v in existing.values()}
+    for k, v in filled.items():
+        if k not in merged and str(v) not in existing_vals:
+            merged[k] = v
+    if merged == existing:
+        return prompt
+    return prompt[: m_line.start()] + f"Các trường đã điền trên biểu mẫu hiện tại: {_compact_json(merged)}" + prompt[m_line.end() :]
 
 
 def compress_context(
@@ -143,7 +260,11 @@ def compress_context(
     out = _compact_unverified_block(out)
     out = _replace_xml_json_block(out, "route_and_tools")
     out = _compact_interactive_refs(out)
+    out = _sync_filled_form_summary(out, snapshot, ctx)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    extra_notes = _full_closeup_notes_block(ctx, snapshot)
+    if extra_notes:
+        out = out + extra_notes
     note = _stagnation_note(ctx, snapshot)
     if note:
         out = out + note

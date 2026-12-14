@@ -148,6 +148,11 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
             matched_opt = next((o for o in opts if o.strip() == val), None)
             if matched_opt is None:
                 matched_opt = next((o for o in opts if o.strip().casefold() == val.casefold()), None)
+            if matched_opt is None and val:
+                real_opts = [o for o in opts if o.strip() and not o.strip().startswith(("—", "-"))]
+                sub_opts = [o for o in real_opts if val.casefold() in o.strip().casefold()]
+                if len(sub_opts) == 1:
+                    matched_opt = sub_opts[0]
             target_val = matched_opt if matched_opt is not None else val
             try:
                 el.select_option(label=target_val, timeout=3000)

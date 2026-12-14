@@ -149,7 +149,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         return {
             "model": "gemini-3.1-flash-lite",
             "reasoning_effort": "low",
-            "max_output_tokens": None,
+            "max_output_tokens": 2048,
             "temperature": 0.0,
             "send_image": True,
             "use_visual_decision": True,
@@ -158,32 +158,32 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": "phát hiện lưới >=4 phần tử role=img -> bật use_visual_decision",
         }
 
-    # 2. Gỡ kẹt nghiêm trọng: nhiều lỗi thực thi liên tiếp hoặc lặp thao tác kéo dài -> nâng lên gemini-4-hydrogen
-    if failures >= 4 or max_rep >= 5 or room_steps >= 22:
+    # 2. Gỡ kẹt nặng: lặp kéo dài -> gemini-3.8-flash (medium, 2560 tok — tránh timeout 45s của gemini-4-hydrogen high)
+    if failures >= 4 or max_rep >= 5 or room_steps >= 24:
         return {
-            "model": "gemini-4-hydrogen",
-            "reasoning_effort": "high",
-            "max_output_tokens": None,
+            "model": "gemini-3.8-flash",
+            "reasoning_effort": "medium",
+            "max_output_tokens": 2560,
             "temperature": 0.3,
             "send_image": False,
             "use_visual_decision": False,
             "context_id": None,
-            "subgoal": "phá vòng lặp và suy luận sâu lại quy chế phòng",
-            "reason": f"gỡ kẹt nặng (failures={failures}, max_rep={max_rep}, room_steps={room_steps}) -> gemini-4-hydrogen",
+            "subgoal": "phá vòng lặp và suy luận lại toàn bộ quy chế phòng",
+            "reason": f"gỡ kẹt nặng (failures={failures}, max_rep={max_rep}, room_steps={room_steps}) -> gemini-3.8-flash (medium)",
         }
 
-    # 3. Nâng bậc gỡ lỗi / phá lặp sớm (khi có cảnh báo lặp hoặc lỗi thực thi >= 2) -> gemini-3.8-flash
-    if failures >= 2 or upgrade_requested or max_rep >= 3 or (has_alert and max_rep >= 2) or room_steps >= 15:
+    # 3. Nâng bậc gỡ lỗi / phá lặp sớm -> gemini-3.8-flash (low, nhanh ~3-5s và tiết kiệm)
+    if failures >= 2 or upgrade_requested or max_rep >= 3 or (has_alert and max_rep >= 2) or room_steps >= 14:
         return {
             "model": "gemini-3.8-flash",
-            "reasoning_effort": "medium",
-            "max_output_tokens": None,
+            "reasoning_effort": "low",
+            "max_output_tokens": 2048,
             "temperature": 0.2,
             "send_image": False,
             "use_visual_decision": False,
             "context_id": None,
             "subgoal": "phân tích lại điều kiện phòng và thoát vòng lặp",
-            "reason": f"nâng bậc (failures={failures}, max_rep={max_rep}, room_steps={room_steps}) -> gemini-3.8-flash",
+            "reason": f"nâng bậc (failures={failures}, max_rep={max_rep}, room_steps={room_steps}) -> gemini-3.8-flash (low)",
         }
 
     # 4. Đóng hộp thoại đơn giản -> model rẻ nhất
@@ -191,7 +191,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         return {
             "model": cheap_model,
             "reasoning_effort": "none",
-            "max_output_tokens": None,
+            "max_output_tokens": 1024,
             "temperature": 0.0,
             "send_image": False,
             "use_visual_decision": False,
@@ -212,7 +212,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         return {
             "model": "gemini-3.5-flash-lite",
             "reasoning_effort": "low",
-            "max_output_tokens": None,
+            "max_output_tokens": 2048,
             "temperature": 0.0,
             "send_image": False,
             "use_visual_decision": False,
@@ -226,7 +226,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         return {
             "model": "gemini-3.1-flash-lite",
             "reasoning_effort": "low",
-            "max_output_tokens": None,
+            "max_output_tokens": 2048,
             "temperature": 0.0,
             "send_image": False,
             "use_visual_decision": False,
@@ -239,7 +239,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": cheap_model,
         "reasoning_effort": "none",
-        "max_output_tokens": None,
+        "max_output_tokens": 1024,
         "temperature": 0.0,
         "send_image": False,
         "use_visual_decision": False,

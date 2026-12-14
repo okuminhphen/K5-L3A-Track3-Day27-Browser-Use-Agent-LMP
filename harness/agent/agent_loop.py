@@ -124,8 +124,8 @@ def run_agent_step(
         else:
             return parsed
 
-    # Thử sửa đúng 1 lần duy nhất (tổng 2 <= 3 calls/bước), tắt reasoning để chắc chắn không bị cụt JSON
-    repair_model = model_id if model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen") else "gemini-3.5-flash-lite"
+    # Thử sửa đúng 1 lần duy nhất (tổng 2 <= 3 calls/bước), tắt reasoning để chắc chắn không bị cụt JSON hoặc timeout
+    repair_model = model_id if model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash") else "gemini-3.5-flash-lite"
     repair_prompt = user_text + (
         repair_hint
         or "\n\nLƯU Ý ĐỊNH DẠNG: Hãy trả về DUY NHẤT 1 JSON object hành động hợp lệ có khóa \"type\"."
@@ -136,7 +136,7 @@ def run_agent_step(
             user_text=repair_prompt,
             model=repair_model,
             reasoning_effort="none",
-            max_output_tokens=None,
+            max_output_tokens=1024,
             temperature=0.0,
             send_image=send_img,
         )
