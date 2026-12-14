@@ -1,9 +1,93 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_MAX_PROMPT_CHARS = 58_000
+_KEEP_TRIED_LOG = 8
+_TRIED_KEEP_KEYS = ("step", "room", "action_type", "name", "region", "gate_verdict", "ok", "error_code")
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _replace_xml_json_block(prompt: str, tag: str, transform: Any = None) -> str:
+    pat = re.compile(rf"<{tag}>\n(.*?)\n</{tag}>", re.DOTALL)
+    m = pat.search(prompt)
+    if not m:
+        return prompt
+    raw_body = m.group(1).strip()
+    try:
+        parsed = json.loads(raw_body)
+    except Exception:  # noqa: BLE001
+        return prompt
+    if transform is not None:
+        parsed = transform(parsed)
+    compact = _compact_json(parsed)
+    return prompt[: m.start()] + f"<{tag}>\n{compact}\n</{tag}>" + prompt[m.end() :]
+
+
+def _trim_progress_log(prog: Any) -> Any:
+    if not isinstance(prog, Mapping):
+        return prog
+    tried_raw = prog.get("tried_actions_log")
+    trimmed_tried: list[dict[str, Any]] = []
+    if isinstance(tried_raw, list):
+        for entry in tried_raw[-_KEEP_TRIED_LOG:]:
+            if isinstance(entry, Mapping):
+                slim = {k: entry[k] for k in _TRIED_KEEP_KEYS if k in entry and entry[k] not in ("", None)}
+                trimmed_tried.append(slim)
+    out = {
+        "rooms_completed": list(prog.get("rooms_completed") or []),
+        "page_events": dict(prog.get("page_events") or {}),
+        "tried_actions_log": trimmed_tried,
+    }
+    if isinstance(tried_raw, list) and len(tried_raw) > _KEEP_TRIED_LOG:
+        out["earlier_actions_omitted"] = len(tried_raw) - _KEEP_TRIED_LOG
+    return out
+
+
+def _compact_unverified_block(prompt: str) -> str:
+    pat = re.compile(r"<unverified_hypotheses>\n(.*?)\n</unverified_hypotheses>", re.DOTALL)
+    m = pat.search(prompt)
+    if not m:
+        return prompt
+    lines = m.group(1).splitlines()
+    if len(lines) < 2:
+        return prompt
+    header = lines[0]
+    body_str = "\n".join(lines[1:]).strip()
+    try:
+        parsed = json.loads(body_str)
+    except Exception:  # noqa: BLE001
+        return prompt
+    compact = _compact_json(parsed)
+    return prompt[: m.start()] + f"<unverified_hypotheses>\n{header}\n{compact}\n</unverified_hypotheses>" + prompt[m.end() :]
+
+
+def _compact_interactive_refs(prompt: str) -> str:
+    marker = "interactive_refs:\n"
+    idx = prompt.find(marker)
+    if idx < 0:
+        return prompt
+    end_tag = prompt.find("\n</current_snapshot>", idx)
+    if end_tag < 0:
+        return prompt
+    raw_refs = prompt[idx + len(marker) : end_tag].strip()
+    try:
+        parsed = json.loads(raw_refs)
+    except Exception:  # noqa: BLE001
+        return prompt
+    if not isinstance(parsed, list):
+        return prompt
+    lines = [_compact_json(item) for item in parsed]
+    replacement = marker + "\n".join(lines)
+    return prompt[:idx] + replacement + prompt[end_tag:]
 
 
 def compress_context(
@@ -12,27 +96,20 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
+    """Nén prompt đầu vào bằng cách lược bỏ khoảng trắng JSON và lịch sử hành động cũ, giữ 100% bằng chứng & refs hiện hành."""
     _ = (snapshot, route, ctx)
-    return default_prompt
+    if not isinstance(default_prompt, str) or not default_prompt.strip():
+        return default_prompt
+
+    out = default_prompt
+    out = _replace_xml_json_block(out, "delegation")
+    out = _replace_xml_json_block(out, "progress_log", transform=_trim_progress_log)
+    out = _replace_xml_json_block(out, "verified_facts")
+    out = _compact_unverified_block(out)
+    out = _replace_xml_json_block(out, "route_and_tools")
+    out = _compact_interactive_refs(out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+
+    if not out or len(out) > _MAX_PROMPT_CHARS:
+        return default_prompt[:_MAX_PROMPT_CHARS]
+    return out

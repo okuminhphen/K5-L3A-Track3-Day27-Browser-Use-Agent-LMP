@@ -1,9 +1,61 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`)."""
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_VALID_ACTION_TYPES = frozenset({
+    "click_ref",
+    "fill_ref",
+    "select_ref",
+    "check_ref",
+    "navigate",
+    "visual_triage_shelf",
+    "set_lock_wheels",
+    "request_handoff",
+    "handoff",
+    "wait",
+    "done",
+})
+
+
+def _extract_json_dict(raw_text: str) -> dict[str, Any] | None:
+    """Trích JSON object hợp lệ từ chuỗi trả về khi model kèm văn bản thừa ($0)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
+        text = "\n".join(lines).strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:  # noqa: BLE001
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            obj = json.loads(text[start : end + 1])
+            if isinstance(obj, dict):
+                return obj
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _valid_action(candidate: Any) -> dict[str, Any] | None:
+    if not isinstance(candidate, Mapping):
+        return None
+    act = dict(candidate)
+    atype = str(act.get("type") or "").strip()
+    if atype not in _VALID_ACTION_TYPES:
+        return None
+    act["type"] = atype
+    return act
 
 
 def run_agent_step(
@@ -12,43 +64,57 @@ def run_agent_step(
     ctx: StepContext,
     llm_tools: Mapping[str, Callable[..., Any]],
 ) -> dict[str, Any] | None:
-    """Thực thi vòng suy luận 1 bước bằng công cụ đo lường `llm_tools` (chỉ chạy ở chế độ `--live`).
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k AgentLoop   # $0, kiểm gọi llm_tools giả lập & trần 3 calls/bước
-
-    Bản nền đang chạy (Naive Baseline):
-      Gọi thật 1 lượt model chat ngay từ phút đầu (`compose_system_prompt` -> `call_chat` với
-      `ctx["compressed_prompt"]` -> trả `resp.get("parsed")`) để toàn bộ lời gọi LLM nằm minh bạch
-      trong tay đội (không giấu sau hậu trường). Mọi hành động trả về VẪN bắt buộc đi qua
-      `security_gate` và `execute_action`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Mọi lời gọi AI đi qua `llm_tools["call_chat"]` hoặc `llm_tools["call_decision"]` (được ghi sổ
-        `ledger.jsonl`, bị chặn cứng tối đa `3` lần gọi/bước và trần `$0,35`/lượt chạy).
-      - Trả về `dict` hành động có `"type"` hợp lệ (`click_ref`, `fill_ref`, `select_ref`, `check_ref`,
-        `navigate`, `visual_triage_shelf`, `set_lock_wheels`, `request_handoff`, `wait`, `done`)
-        hoặc `None` (nếu muốn fallback về luồng 1-call dự phòng của runtime).
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Giữ nguyên 1-call gọn nhẹ tiết kiệm chi phí, thêm nhánh retry sửa JSON khi model trả lỗi cú pháp,
-      kết hợp `call_decision` để phân loại nhanh, hay dựng vòng 2-call *Planner (`2.5-flash-lite`) ->
-      Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
-    """
+    """Thực thi vòng suy luận 1 bước bằng `llm_tools`: ưu tiên 1 lần gọi rẻ, chỉ sửa lỗi JSON khi cần (<= 2/3 calls)."""
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
+    model_id = str(route.get("model") or "")
+    effort = str(route.get("reasoning_effort") or "default")
+    max_tok = route.get("max_output_tokens")
+    temp = route.get("temperature")
+
     resp = llm_tools["call_chat"](
         system_prompt=sys_p,
         user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
+        model=model_id,
+        reasoning_effort=effort,
+        max_output_tokens=max_tok,
+        temperature=temp,
         send_image=send_img,
     )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+
+    if isinstance(resp, Mapping):
+        parsed = _valid_action(resp.get("parsed"))
+        if parsed is not None:
+            return parsed
+        raw_text = str(resp.get("text") or resp.get("raw_text") or "")
+        extracted = _valid_action(_extract_json_dict(raw_text))
+        if extracted is not None:
+            return extracted
+
+    # Lượt 1 trả JSON lỗi hoặc thiếu khóa "type" -> thử sửa định dạng 1 lần duy nhất (tổng 2 <= 3 calls/bước)
+    repair_model = model_id if model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen") else "gemini-3.5-flash-lite"
+    repair_prompt = (
+        user_text
+        + "\n\nLƯU Ý ĐỊNH DẠNG: Lần trả lời trước không phải JSON hành động hợp lệ. "
+        "Hãy trả về DUY NHẤT 1 JSON object có khóa \"type\" hợp lệ (không thêm giải thích ngoài JSON)."
+    )
+    resp2 = llm_tools["call_chat"](
+        system_prompt=sys_p,
+        user_text=repair_prompt,
+        model=repair_model,
+        reasoning_effort="low",
+        max_output_tokens=512,
+        temperature=0.0,
+        send_image=send_img,
+    )
+    if isinstance(resp2, Mapping):
+        parsed2 = _valid_action(resp2.get("parsed"))
+        if parsed2 is not None:
+            return parsed2
+        raw_text2 = str(resp2.get("text") or resp2.get("raw_text") or "")
+        extracted2 = _valid_action(_extract_json_dict(raw_text2))
+        if extracted2 is not None:
+            return extracted2
+    return None
