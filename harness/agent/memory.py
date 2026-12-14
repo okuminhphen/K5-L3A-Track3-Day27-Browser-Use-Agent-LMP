@@ -10,6 +10,10 @@ from harness.runtime.types import Snapshot
 _STAMP_RE = re.compile(r"\b(LC-\d+)\b", re.IGNORECASE)
 _RECEIVER_RE = re.compile(r"\b(TK-[A-Z0-9]+(?:-[A-Z0-9]+)*-\d+)(?=Copy\b|[^A-Za-z0-9-]|$)")
 _RECEIVER_FALLBACK_RE = re.compile(r"\b(TK-[A-Z0-9-]+?)(?=Copy\b|\s|[^\w-]|$)")
+_RECEIVER_LABELED_RE = re.compile(
+    r"(?:tài\s*khoản\s*nhận[^\n:]*|tài\s*khoản\s*chính\s*thức[^\n:]*|người\s*nhận[^\n:]*)\s*[:\n]\s*([A-Z0-9][A-Z0-9._-]{3,}?)(?=Copy\b|\s|$)",
+    re.IGNORECASE,
+)
 _DEPOSIT_RE = re.compile(
     r"(?:mức\s*(?:đặt\s*)?cọc(?:\s*quy\s*định)?|số\s*tiền\s*cọc(?:\s*quy\s*định)?|tiền\s*cọc)\s*:?\s*([\d.,]+)\s*(?:đ|vnd)?",
     re.IGNORECASE,
@@ -232,11 +236,23 @@ def update_memory(
         k in low_text
         for k in ("khay ví", "thẻ ví", "tài khoản nhận cọc chính thức", "mức cọc quy định", "tài khoản nhận cọc:")
     )
-    is_ledger_only = ("sổ giao dịch" in low_text or "mã phiếu" in low_text) and "khay ví" not in low_text and "thẻ ví" not in low_text
+    is_ledger_only = (
+        ("sổ giao dịch của phiên" in low_text or ("mã phiếu" in low_text and "trạng thái" in low_text))
+        and "khay ví" not in low_text
+        and "thẻ ví" not in low_text
+    )
     if is_wallet_view and not is_ledger_only:
-        m_recv = _RECEIVER_RE.search(text) or _RECEIVER_FALLBACK_RE.search(text)
-        if m_recv:
-            recv_val = m_recv.group(1).strip()
+        m_recv = _RECEIVER_RE.search(text) or _RECEIVER_FALLBACK_RE.search(text) or _RECEIVER_LABELED_RE.search(text)
+        recv_val = m_recv.group(1).strip() if m_recv else ""
+        if not recv_val and "thẻ ví thành viên" in low_text and "mức cọc quy định" in low_text:
+            lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            for i, ln in enumerate(lines):
+                if "mức cọc quy định" in ln.casefold() and i > 0:
+                    cand = re.sub(r"Copy$", "", lines[i - 1]).strip()
+                    if cand and len(cand) >= 4 and " " not in cand:
+                        recv_val = cand
+                    break
+        if recv_val:
             _put_verified(
                 memory,
                 "wallet_receiver",

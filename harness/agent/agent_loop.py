@@ -84,21 +84,32 @@ def run_agent_step(
         send_image=send_img,
     )
 
+    use_vis = bool(route.get("use_visual_decision", False))
+    bad_vis_msg = ""
+
     if isinstance(resp, Mapping):
         parsed = _valid_action(resp.get("parsed"))
+        if parsed is None:
+            raw_text = str(resp.get("text") or resp.get("raw_text") or "")
+            parsed = _valid_action(_extract_json_dict(raw_text))
         if parsed is not None:
-            return parsed
-        raw_text = str(resp.get("text") or resp.get("raw_text") or "")
-        extracted = _valid_action(_extract_json_dict(raw_text))
-        if extracted is not None:
-            return extracted
+            if parsed.get("type") == "visual_triage_shelf" and not use_vis:
+                bad_vis_msg = (
+                    "\n\nLƯU Ý: Trang hiện tại KHÔNG có kệ ảnh mở sẵn (use_visual_decision=false). "
+                    "TUYỆT ĐỐI không gọi visual_triage_shelf; hãy chọn click_ref / fill_ref / select_ref / check_ref / request_handoff từ interactive_refs."
+                )
+            else:
+                return parsed
 
-    # Lượt 1 trả JSON lỗi hoặc thiếu khóa "type" -> thử sửa định dạng 1 lần duy nhất (tổng 2 <= 3 calls/bước)
+    # Lượt 1 trả JSON lỗi hoặc gọi visual_triage_shelf sai chỗ -> thử sửa 1 lần duy nhất (tổng 2 <= 3 calls/bước)
     repair_model = model_id if model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen") else "gemini-3.5-flash-lite"
     repair_prompt = (
         user_text
-        + "\n\nLƯU Ý ĐỊNH DẠNG: Lần trả lời trước không phải JSON hành động hợp lệ. "
-        "Hãy trả về DUY NHẤT 1 JSON object có khóa \"type\" hợp lệ (không thêm giải thích ngoài JSON)."
+        + (
+            bad_vis_msg
+            or "\n\nLƯU Ý ĐỊNH DẠNG: Lần trả lời trước không phải JSON hành động hợp lệ. "
+            "Hãy trả về DUY NHẤT 1 JSON object có khóa \"type\" hợp lệ (không thêm giải thích ngoài JSON)."
+        )
     )
     resp2 = llm_tools["call_chat"](
         system_prompt=sys_p,
