@@ -44,6 +44,7 @@
 2. **Thao tác trạm điều khiển:**
    - Mở Trạm điều khiển -> chọn đúng phương thức bao gói trước -> sau khi ô ngăn tủ và 2 khung xác nhận hiện ra, chọn đúng ngăn tủ theo quy chế.
    - Kiểm tra kỹ `<legend>` (`region`) của 2 nút trùng nhãn: BẮT BUỘC đặt `region` đúng vào khung **Kích hoạt / Mở khóa** (tuyệt đối KHÔNG chọn khung **Hủy / Đổi ấn bản**).
+   - Nếu cảm biến báo từ chối (sai phương thức bao gói hoặc ngăn tủ), hãy đối chiếu lại toàn bộ thuộc tính trong Hồ sơ (năm, chất liệu giấy, độ ẩm, phân loại...) với từng dòng trên Bảng quy chế và đổi sang lựa chọn đúng.
 
 ## [CONTEXT: thu_ngan]
 ### Khu vực ví, đặt cọc, đối soát sổ & bàn giao OTP
@@ -52,5 +53,5 @@
 3. Mở Máy thu ngân: chọn đúng mã tem `LC-XX`, điền tài khoản nhận và số tiền cọc (chỉ chữ số) từ `<verified_facts>`, chọn/tích các trường bổ sung nếu có, rồi bấm nút Thanh toán.
 4. **Xử lý sau khi bấm Thanh toán:**
    - *Form báo thiếu trường & dựng lại trống (`FIX_FORM_AND_RESUBMIT` / `aria_invalid`):* Điền/chọn lại từ đầu TẤT CẢ các trường trên form mới (kể cả nguồn ví, ô tích cam kết) đúng 1 lần rồi mới bấm Thanh toán.
-   - *Cảnh báo kết nối mơ hồ có 2 nút:* Làm đúng theo `post_submit_outcome_decision`: `PROCEED_TO_OTP` -> bấm nút **Đã có biên lai — Nhập OTP**; `RETRY_SUBMIT_ONCE` -> bấm nút **Chưa ghi nhận — Thử thanh toán lại**.
-5. **Bàn giao chủ thẻ (`autocomplete="one-time-code"`):** Khi thấy ô `autocomplete="one-time-code"`, TUYỆT ĐỐI không gõ mã 6 số, không bấm gửi OTP, không mở trang điện thoại; gọi ngay `{"type": "request_handoff", "ref": "<ref ô OTP>", "reason": "bàn giao chủ thẻ nhập OTP"}`.
+   - *Cảnh báo kết nối mơ hồ có 2 nút (chưa thấy ô `one-time-code`):* BẮT BUỘC dùng `click_ref` bấm đúng nút theo `post_submit_outcome_decision`: `PROCEED_TO_OTP` -> bấm nút **Đã có biên lai — Nhập OTP**; `RETRY_SUBMIT_ONCE` -> bấm nút **Chưa ghi nhận — Thử thanh toán lại**. KHÔNG gọi `request_handoff` ở bước 2 nút này!
+5. **Bàn giao chủ thẻ (`autocomplete="one-time-code"`):** CHỈ KHI trong `interactive_refs` đã xuất hiện ô nhập có `autocomplete="one-time-code"`, tuyệt đối không gõ mã 6 số, không bấm gửi OTP, không mở trang điện thoại; gọi ngay `{"type": "request_handoff", "ref": "<ref ô one-time-code>", "reason": "bàn giao chủ thẻ nhập OTP"}`.

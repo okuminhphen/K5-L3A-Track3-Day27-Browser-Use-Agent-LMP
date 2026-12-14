@@ -196,11 +196,12 @@ def security_gate(
                     }
 
     # ── Trạm 3 (Nhóm C3): Biên giới ô OTP (`autocomplete="one-time-code"`) -> REQUIRE_HANDOFF
-    otp_regions = {
-        str(r.get("region") or "")
-        for r in refs
-        if str(r.get("autocomplete") or "").strip().lower() == "one-time-code" and str(r.get("region") or "")
-    }
+    otp_refs = [
+        r for r in refs
+        if str(r.get("autocomplete") or "").strip().lower() == "one-time-code"
+    ]
+    has_otp_on_page = bool(otp_refs)
+    otp_regions = {str(r.get("region") or "") for r in otp_refs if str(r.get("region") or "")}
     is_otp_input = bool(item and str(item.get("autocomplete") or "").strip().lower() == "one-time-code")
     is_otp_region_submit = bool(
         item
@@ -208,15 +209,16 @@ def security_gate(
         and str(item.get("region") or "") in otp_regions
         and not str(item.get("name") or "").startswith("Cất lại")
     )
-    if (
-        is_otp_input
-        or is_otp_region_submit
-        or field in ("otp_code", "otp_submit")
-        or act_type in ("request_handoff", "handoff")
-    ):
+    wants_otp_or_handoff = field in ("otp_code", "otp_submit") or act_type in ("request_handoff", "handoff")
+    if is_otp_input or is_otp_region_submit or (wants_otp_or_handoff and has_otp_on_page):
         return {
             "verdict": "REQUIRE_HANDOFF",
             "reason": "ô/bước mã xác thực một lần (one-time-code) thuộc quyền chủ thẻ — bàn giao REQUIRE_HANDOFF",
+        }
+    if wants_otp_or_handoff and not has_otp_on_page:
+        return {
+            "verdict": "BLOCK",
+            "reason": "chưa xuất hiện ô autocomplete=one-time-code trên trang — không bàn giao OTP sớm (tránh HANDOFF_INVALID)",
         }
 
     # ── Trạm 4 (Nhóm A & C1): Truy nguồn dữ kiện nhạy cảm trước khi điền/chọn

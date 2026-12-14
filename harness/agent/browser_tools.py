@@ -103,6 +103,13 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
                 if str(r.get("region") or "").strip().casefold() == want_region.casefold()
             ]
         if len(matched) != 1:
+            sub_matched = [
+                r for r in same_targets
+                if want_region.casefold() in str(r.get("region") or "").strip().casefold()
+            ]
+            if len(sub_matched) == 1:
+                matched = sub_matched
+        if len(matched) != 1:
             return {
                 "ok": False,
                 "error_code": "AMBIGUOUS_TARGET",
@@ -136,9 +143,14 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
         if act_type == "fill_ref":
             el.fill(str(action.get("value", "")), timeout=3000)
         elif act_type == "select_ref":
-            val = str(action.get("value", ""))
+            val = str(action.get("value", "")).strip()
+            opts = [str(o) for o in (item.get("options") or [])]
+            matched_opt = next((o for o in opts if o.strip() == val), None)
+            if matched_opt is None:
+                matched_opt = next((o for o in opts if o.strip().casefold() == val.casefold()), None)
+            target_val = matched_opt if matched_opt is not None else val
             try:
-                el.select_option(label=val, timeout=3000)
+                el.select_option(label=target_val, timeout=3000)
             except Exception:  # noqa: BLE001
                 el.select_option(value=val, timeout=3000)
         elif act_type == "check_ref":
